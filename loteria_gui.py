@@ -15,11 +15,18 @@ UI_DIR = os.path.join(BASE_DIR, "loteria_ui_assets")
 TXT_FILE = os.path.join(BASE_DIR, "cartas.txt")
 REVEAL_DELAY_MS = 6000  # 6 seconds before auto-flipping next card (2s longer than 2000ms)
 FLIP_STEPS = 8          # Smoothness of horizontal flip animation
-FLIP_FRAME_MS = 25
+FLIP_FRAME_MS = 15
 
 BG_COLOR = "#FDE98D"
-CARD_W, CARD_H = 200, 300
+CARD_W, CARD_H = 500, 650
 CORNER_RADIUS = 10
+
+# Larger fonts for better readability across cards, status, and Cartas board
+CARD_LABEL_FONT = ("Arial", 18, "bold")
+STATUS_FONT = ("Arial", 14, "italic")
+TRACKER_TITLE_FONT = ("Arial", 28, "bold")
+TRACKER_ITEM_FONT = ("Arial", 15)
+TRACKER_ITEM_ACTIVE_FONT = ("Arial", 15, "bold")
 
 
 def make_rounded_card(pil_img, width, height, radius, bg_hex=BG_COLOR):
@@ -42,12 +49,17 @@ class LoteriaApp:
         self.root = root
         self.root.title("Lotería Mexicana - Host Panel")
         self.root.configure(bg=BG_COLOR)
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        win_w = min(1240, max(1080, int(screen_w * 0.85)))
-        win_h = min(760, max(660, int(screen_h * 0.82)))
+
+        screen_w = max(640, self.root.winfo_screenwidth())
+        screen_h = max(480, self.root.winfo_screenheight())
+        win_w = int(screen_w * 0.9)
+        win_h = int(screen_h * 0.88)
         self.root.geometry(f"{win_w}x{win_h}")
-        self.root.minsize(1060, 650)
+
+        # Allow toggling fullscreen with F11 and exiting fullscreen with Escape
+        self.is_fullscreen = False
+        self.root.bind("<F11>", self.toggle_fullscreen)
+        self.root.bind("<Escape>", self.exit_fullscreen)
 
         self.cartas = self.load_cartas()
         self.deck = []
@@ -71,6 +83,15 @@ class LoteriaApp:
 
         self.build_ui()
         self.start_new_game(auto_deal=True)
+
+    def toggle_fullscreen(self, event=None):
+        self.is_fullscreen = not self.is_fullscreen
+        self.root.attributes("-fullscreen", self.is_fullscreen)
+
+    def exit_fullscreen(self, event=None):
+        if self.is_fullscreen:
+            self.is_fullscreen = False
+            self.root.attributes("-fullscreen", False)
 
     def load_cartas(self):
         if not os.path.exists(TXT_FILE):
@@ -113,7 +134,7 @@ class LoteriaApp:
 
     def load_ui_images(self):
         return {
-            "banner": self.load_fit_ui("banner_loteria.png", 360, 155),
+            "banner": self.load_fit_ui("banner_loteria.png", 460, 255),
             "shuffle": self.load_fit_ui("btn_shuffle.png", 210, 82),
             "reset": self.load_fit_ui("btn_reset.png", 210, 82),
             "pause": self.load_fit_ui("btn_pause.png", 86, 82),
@@ -121,14 +142,44 @@ class LoteriaApp:
         }
 
     def build_ui(self):
-        main_frame = tk.Frame(self.root, bg=BG_COLOR)
-        main_frame.pack(fill="both", expand=True, padx=25, pady=12)
+        # Scrollable outer canvas so small windows still allow reaching all content
+        outer_canvas = tk.Canvas(self.root, bg=BG_COLOR, highlightthickness=0, bd=0)
+        v_scroll = tk.Scrollbar(self.root, orient="vertical", command=outer_canvas.yview)
+        h_scroll = tk.Scrollbar(self.root, orient="horizontal", command=outer_canvas.xview)
+        outer_canvas.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+
+        v_scroll.pack(side="right", fill="y")
+        h_scroll.pack(side="bottom", fill="x")
+        outer_canvas.pack(side="left", fill="both", expand=True)
+
+        main_frame = tk.Frame(outer_canvas, bg=BG_COLOR)
+        canvas_window = outer_canvas.create_window((0, 0), window=main_frame, anchor="nw")
+
+        def _on_frame_configure(event):
+            outer_canvas.configure(scrollregion=outer_canvas.bbox("all"))
+
+        def _on_canvas_configure(event):
+            # Center content horizontally when window is wider than main_frame
+            req_w = main_frame.winfo_reqwidth()
+            req_h = main_frame.winfo_reqheight()
+            new_w = max(event.width, req_w)
+            new_h = max(event.height, req_h)
+            outer_canvas.itemconfigure(canvas_window, width=new_w, height=new_h)
+
+        main_frame.bind("<Configure>", _on_frame_configure)
+        outer_canvas.bind("<Configure>", _on_canvas_configure)
+
+        # Mousewheel / touch scrolling support
+        outer_canvas.bind_all(
+            "<MouseWheel>",
+            lambda e: outer_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+        )
 
         left_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        left_frame.pack(side="left", fill="both", expand=True)
+        left_frame.pack(side="left", fill="both", expand=True, padx=(20, 10), pady=12)
 
         right_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        right_frame.pack(side="right", fill="y", expand=False, padx=(16, 0))
+        right_frame.pack(side="right", fill="y", expand=False, padx=(10, 20), pady=12)
 
         # --- TITLE BANNER ---
         banner_lbl = tk.Label(
@@ -163,7 +214,7 @@ class LoteriaApp:
             txt_lbl = tk.Label(
                 col,
                 text="",
-                font=("Arial", 14, "bold"),
+                font=CARD_LABEL_FONT,
                 bg=BG_COLOR,
                 fg="#111111",
                 height=2,
@@ -176,11 +227,11 @@ class LoteriaApp:
         self.status_label = tk.Label(
             left_frame,
             text="Press SHUFFLE to deal 3 cards (click any card to flip & reveal)",
-            font=("Arial", 11, "italic"),
+            font=STATUS_FONT,
             bg=BG_COLOR,
             fg="#333333",
         )
-        self.status_label.pack(pady=(2, 8))
+        self.status_label.pack(pady=(4, 8))
 
         # --- IMAGE BUTTONS ---
         btn_frame = tk.Frame(left_frame, bg=BG_COLOR)
@@ -226,12 +277,12 @@ class LoteriaApp:
         tk.Label(
             right_frame,
             text="Cartas",
-            font=("Arial", 25, "bold"),
+            font=TRACKER_TITLE_FONT,
             bg=BG_COLOR,
             fg="#111111",
-        ).pack(pady=(0, 5))
+        ).pack(pady=(0, 6))
 
-        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=12, pady=8)
+        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=14, pady=8)
         board_box.pack(fill="both", expand=True)
 
         self.tracker_labels = {}
@@ -241,14 +292,14 @@ class LoteriaApp:
             lbl = tk.Label(
                 board_box,
                 text=f"{num}.",
-                font=("Arial", 13),
+                font=TRACKER_ITEM_FONT,
                 bg=BG_COLOR,
                 fg="#111111",
                 anchor="w",
-                width=15,
-                pady=0,
+                width=18,
+                pady=1,
             )
-            lbl.grid(row=row, column=col, sticky="w", padx=(0, 6), pady=0)
+            lbl.grid(row=row, column=col, sticky="w", padx=(0, 10), pady=1)
             self.tracker_labels[num] = lbl
 
     def start_new_game(self, auto_deal=True):
@@ -271,7 +322,7 @@ class LoteriaApp:
             self.card_labels[i].config(text="")
 
         for num, lbl in self.tracker_labels.items():
-            lbl.config(text=f"{num}.", font=("Arial", 13), fg="#111111")
+            lbl.config(text=f"{num}.", font=TRACKER_ITEM_FONT, fg="#111111")
 
         self.status_label.config(text=f"Deck shuffled! {len(self.deck)} cards remaining.")
         if auto_deal:
@@ -342,7 +393,7 @@ class LoteriaApp:
 
         self.tracker_labels[card_num].config(
             text=f"{card_num}. {name}",
-            font=("Arial", 13, "bold"),
+            font=TRACKER_ITEM_ACTIVE_FONT,
             fg="#8B0000",
         )
 
