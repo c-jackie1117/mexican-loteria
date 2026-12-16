@@ -5,94 +5,86 @@
 import glob
 import os
 import random
+import sys
 import tkinter as tk
 from tkinter import messagebox
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CARDS_DIR = os.path.join(BASE_DIR, "card_deck")
 UI_DIR = os.path.join(BASE_DIR, "loteria_ui_assets")
 TXT_FILE = os.path.join(BASE_DIR, "cartas.txt")
-REVEAL_DELAY_MS = 6000  # 6 seconds before auto-flipping next card (2s longer than 2000ms)
-FLIP_STEPS = 8          # Smoothness of horizontal flip animation
+REVEAL_DELAY_MS = 6000
+FLIP_STEPS = 8
 FLIP_FRAME_MS = 15
-
 BG_COLOR = "#FDE98D"
-CARD_W, CARD_H = 500, 650
-CORNER_RADIUS = 10
 
-# Fonts sized for readability while fitting inside a card-height Cartas box
-CARD_LABEL_FONT = ("Arial", 22, "bold")
-STATUS_FONT = ("Arial", 16, "italic")
-TRACKER_TITLE_FONT = ("Arial", 24, "bold")
-TRACKER_ITEM_FONT = ("Arial", 12)
-TRACKER_ITEM_ACTIVE_FONT = ("Arial", 12, "bold")
-
-
-def make_rounded_card(pil_img, width, height, radius, bg_hex=BG_COLOR):
-    """Resizes an image to (width, height), rounds its corners, and composites onto bg_hex."""
-    base = pil_img.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
-
-    mask = Image.new("L", (width, height), 0)
-    draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
-
-    rounded = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    rounded.paste(base, (0, 0), mask)
-
-    bg = Image.new("RGBA", (width, height), bg_hex)
-    return Image.alpha_composite(bg, rounded).convert("RGB")
+# Base sizes in pixels. Everything is multiplied by one scale factor,
+# so proportions stay the same at every window size.
+CARD_BASE_H = 400
+BANNER_BOX = (360, 180)
+BIG_BTN_BOX = (180, 70)
+SMALL_BTN_BOX = (74, 70)
+LIST_W = 390
+GAP = 24
 
 
 class LoteriaApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Lotería Mexicana - Host Panel")
-        self.root.configure(bg=BG_COLOR)
+        root.title("Lotería Mexicana - Host Panel")
+        root.configure(bg=BG_COLOR)
 
-        screen_w = max(640, self.root.winfo_screenwidth())
-        screen_h = max(480, self.root.winfo_screenheight())
-        win_w = int(screen_w * 0.92)
-        win_h = int(screen_h * 0.90)
-        self.root.geometry(f"{win_w}x{win_h}")
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        win_w, win_h = int(sw * 0.92), int(sh * 0.86)
+        root.geometry(f"{win_w}x{win_h}")
+        root.minsize(640, 420)
 
-        # Allow toggling fullscreen with F11 and exiting fullscreen with Escape
         self.is_fullscreen = False
-        self.root.bind("<F11>", self.toggle_fullscreen)
-        self.root.bind("<Escape>", self.exit_fullscreen)
+        root.bind("<F11>", self.toggle_fullscreen)
+        root.bind("<Escape>", self.exit_fullscreen)
 
         self.cartas = self.load_cartas()
+        self.load_sources()
+
         self.deck = []
         self.current_trio = []
-        self.revealed_flags = [False, False, False]
-        self.animating_slots = [False, False, False]
+        self.called = {}
+        self.revealed_flags = [False] * 3
+        self.animating_slots = [False] * 3
         self.reveal_index = 0
         self.is_paused = False
         self.is_dealing = False
         self.after_id = None
-
-        # Store raw PIL images so flip animations can scale width smoothly
-        self.card_back_pil = self.load_card_back_pil()
-        self.card_pils = self.load_card_pils()
-        self.card_back_img = ImageTk.PhotoImage(self.card_back_pil)
-        self.card_images = {num: ImageTk.PhotoImage(pil) for num, pil in self.card_pils.items()}
-        self.ui_images = self.load_ui_images()
-
-        # Keep references to animated intermediate PhotoImages so GC never drops them
+        self.resize_id = None
+        self.game_id = 0
+        self.scale = None
         self._anim_frames = {}
 
         self.build_ui()
-        self.start_new_game(auto_deal=True)
+        self.apply_scale(win_w, win_h)
+        root.bind("<Configure>", self.on_resize)
+        self.start_new_game()
 
+    # ---------- window ----------
     def toggle_fullscreen(self, event=None):
         self.is_fullscreen = not self.is_fullscreen
         self.root.attributes("-fullscreen", self.is_fullscreen)
 
     def exit_fullscreen(self, event=None):
-        if self.is_fullscreen:
-            self.is_fullscreen = False
-            self.root.attributes("-fullscreen", False)
+        self.is_fullscreen = False
+        self.root.attributes("-fullscreen", False)
 
+    def on_resize(self, event):
+        if event.widget is not self.root:
+            return
+        if self.resize_id:
+            self.root.after_cancel(self.resize_id)
+        self.resize_id = self.root.after(
+            150, lambda: self.apply_scale(self.root.winfo_width(), self.root.winfo_height())
+        )
+
+    # ---------- loading ----------
     def load_cartas(self):
         if not os.path.exists(TXT_FILE):
             raise FileNotFoundError(f"Could not find {TXT_FILE} in the current folder.")
@@ -102,409 +94,325 @@ class LoteriaApp:
             raise ValueError(f"Expected 54 cards in {TXT_FILE}, found {len(lines)}.")
         return lines
 
-    def load_card_back_pil(self):
-        path = os.path.join(CARDS_DIR, "card_back.jpg")
+    def open_rgba(self, path):
         if not os.path.exists(path):
             raise FileNotFoundError(f"Could not find {path}.")
         with Image.open(path) as im:
-            return make_rounded_card(im, CARD_W, CARD_H, CORNER_RADIUS, BG_COLOR)
+            return im.convert("RGBA")
 
-    def load_card_pils(self):
-        pils = {}
+    def load_sources(self):
+        """Keeps the original images so every resize stays sharp."""
+        self.back_src = self.open_rgba(os.path.join(CARDS_DIR, "card_back.jpg"))
+        self.card_src = {}
         for num in range(1, 55):
             matches = glob.glob(os.path.join(CARDS_DIR, f"{num:02d}_*.jpg"))
             if not matches:
                 raise FileNotFoundError(f"Missing image for card #{num:02d} in {CARDS_DIR}/")
-            with Image.open(matches[0]) as im:
-                inner = im.convert("RGB").resize((CARD_W - 14, CARD_H - 14), Image.Resampling.LANCZOS)
-                framed = Image.new("RGB", (CARD_W, CARD_H), "white")
-                framed.paste(inner, (7, 7))
-                pils[num] = make_rounded_card(framed, CARD_W, CARD_H, CORNER_RADIUS, BG_COLOR)
-        return pils
+            self.card_src[num] = self.open_rgba(matches[0])
 
-    def load_fit_ui(self, filename, max_w, max_h):
-        path = os.path.join(UI_DIR, filename)
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Could not find UI asset {path}.")
-        img = Image.open(path).convert("RGBA")
-        img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
-        bg = Image.new("RGBA", img.size, BG_COLOR)
-        composited = Image.alpha_composite(bg, img).convert("RGB")
-        return ImageTk.PhotoImage(composited)
+        # Use the artwork's own shape so cards are never stretched
+        w, h = self.card_src[1].size
+        self.card_ratio = w / h
 
-    def load_ui_images(self):
-        return {
-            "banner": self.load_fit_ui("banner_loteria.png", 460, 255),
-            "shuffle": self.load_fit_ui("btn_shuffle.png", 210, 82),
-            "reset": self.load_fit_ui("btn_reset.png", 210, 82),
-            "pause": self.load_fit_ui("btn_pause.png", 86, 82),
-            "play": self.load_fit_ui("btn_play.png", 86, 82),
+        self.ui_src = {
+            name: self.open_rgba(os.path.join(UI_DIR, filename))
+            for name, filename in {
+                "banner": "banner_loteria.png",
+                "shuffle": "btn_shuffle.png",
+                "reset": "btn_reset.png",
+                "pause": "btn_pause.png",
+                "play": "btn_play.png",
+            }.items()
         }
 
+    # ---------- scaled images ----------
+    def round_card(self, img):
+        mask = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, img.width - 1, img.height - 1], radius=max(4, img.width // 25), fill=255
+        )
+        out = Image.new("RGB", img.size, BG_COLOR)
+        out.paste(img, (0, 0), mask)
+        return out
+
+    def card_pil(self, num):
+        """Card face (or back when num is 0) at the current size, cached."""
+        if num not in self.pil_cache:
+            size = (self.card_w, self.card_h)
+            if num == 0:
+                img = ImageOps.fit(self.back_src, size, Image.Resampling.LANCZOS)
+            else:
+                border = max(3, self.card_w // 45)
+                inner = ImageOps.pad(
+                    self.card_src[num],
+                    (size[0] - 2 * border, size[1] - 2 * border),
+                    Image.Resampling.LANCZOS,
+                    color="white",
+                )
+                img = Image.new("RGBA", size, "white")
+                img.alpha_composite(inner, (border, border))
+            self.pil_cache[num] = self.round_card(img)
+        return self.pil_cache[num]
+
+    def card_photo(self, num):
+        if num not in self.photo_cache:
+            self.photo_cache[num] = ImageTk.PhotoImage(self.card_pil(num))
+        return self.photo_cache[num]
+
+    def ui_photo(self, name, box):
+        size = (self.px(box[0]), self.px(box[1]))
+        img = ImageOps.contain(self.ui_src[name], size, Image.Resampling.LANCZOS)
+        bg = Image.new("RGBA", img.size, BG_COLOR)
+        return ImageTk.PhotoImage(Image.alpha_composite(bg, img))
+
+    # ---------- layout ----------
+    def px(self, value):
+        return max(1, int(value * self.scale))
+
+    def font(self, size, style="normal"):
+        # A negative size means pixels, so text scales the same as the images
+        return ("Arial", -max(9, self.px(size)), style)
+
     def build_ui(self):
-        # Scrollable outer canvas fallback for small windows
-        outer_canvas = tk.Canvas(self.root, bg=BG_COLOR, highlightthickness=0, bd=0)
-        v_scroll = tk.Scrollbar(self.root, orient="vertical", command=outer_canvas.yview)
-        h_scroll = tk.Scrollbar(self.root, orient="horizontal", command=outer_canvas.xview)
-        outer_canvas.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        self.main = tk.Frame(self.root, bg=BG_COLOR)
+        self.main.place(relx=0.5, rely=0.5, anchor="center")
 
-        v_scroll.pack(side="right", fill="y")
-        h_scroll.pack(side="bottom", fill="x")
-        outer_canvas.pack(side="left", fill="both", expand=True)
+        self.banner_lbl = tk.Label(self.main, bg=BG_COLOR, bd=0)
+        self.banner_lbl.grid(row=0, column=0)
 
-        main_frame = tk.Frame(outer_canvas, bg=BG_COLOR)
-        canvas_window = outer_canvas.create_window((0, 0), window=main_frame, anchor="nw")
-
-        def _on_frame_configure(event):
-            outer_canvas.configure(scrollregion=outer_canvas.bbox("all"))
-
-        def _on_canvas_configure(event):
-            req_w = main_frame.winfo_reqwidth()
-            req_h = main_frame.winfo_reqheight()
-            new_w = max(event.width, req_w)
-            new_h = max(event.height, req_h)
-            outer_canvas.itemconfigure(canvas_window, width=new_w, height=new_h)
-
-        main_frame.bind("<Configure>", _on_frame_configure)
-        outer_canvas.bind("<Configure>", _on_canvas_configure)
-
-        outer_canvas.bind_all(
-            "<MouseWheel>",
-            lambda e: outer_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
-        )
-
-        left_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        left_frame.pack(side="left", fill="both", expand=True, padx=(20, 10), pady=8)
-
-        right_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        right_frame.pack(side="right", fill="y", expand=False, padx=(10, 18), pady=6)
-
-        # --- TITLE BANNER ---
-        banner_lbl = tk.Label(
-            left_frame,
-            image=self.ui_images["banner"],
-            bg=BG_COLOR,
-            bd=0,
-        )
-        banner_lbl.pack(pady=(0, 6))
-
-        # --- 3-CARD CENTER DISPLAY (CLICK TO REVEAL) ---
-        cards_frame = tk.Frame(left_frame, bg=BG_COLOR)
-        cards_frame.pack(pady=2)
-
-        self.card_slots = []
-        self.card_labels = []
+        cards = tk.Frame(self.main, bg=BG_COLOR)
+        cards.grid(row=1, column=0)
+        self.card_cols, self.card_slots, self.card_labels = [], [], []
         for i in range(3):
-            col = tk.Frame(cards_frame, bg=BG_COLOR)
-            col.grid(row=0, column=i, padx=14)
-
-            img_lbl = tk.Label(
-                col,
-                image=self.card_back_img,
-                bg=BG_COLOR,
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-            )
+            col = tk.Frame(cards, bg=BG_COLOR)
+            col.grid(row=0, column=i, sticky="n")
+            img_lbl = tk.Label(col, bg=BG_COLOR, bd=0, cursor="hand2")
             img_lbl.pack()
             img_lbl.bind("<Button-1>", lambda event, idx=i: self.on_card_click(idx))
-
-            txt_lbl = tk.Label(
-                col,
-                text="",
-                font=CARD_LABEL_FONT,
-                bg=BG_COLOR,
-                fg="#111111",
-                height=2,
-            )
-            txt_lbl.pack(pady=(4, 0))
-
+            txt_lbl = tk.Label(col, bg=BG_COLOR, fg="#111111", height=2)
+            txt_lbl.pack()
+            self.card_cols.append(col)
             self.card_slots.append(img_lbl)
             self.card_labels.append(txt_lbl)
 
-        self.status_label = tk.Label(
-            left_frame,
-            text="Press SHUFFLE to deal 3 cards (click any card to flip & reveal)",
-            font=STATUS_FONT,
-            bg=BG_COLOR,
-            fg="#333333",
-        )
-        self.status_label.pack(pady=(2, 6))
+        self.status_label = tk.Label(self.main, bg=BG_COLOR, fg="#333333")
+        self.status_label.grid(row=2, column=0)
 
-        # --- IMAGE BUTTONS ---
-        btn_frame = tk.Frame(left_frame, bg=BG_COLOR)
-        btn_frame.pack(pady=2)
-
-        self.shuffle_btn = tk.Button(
-            btn_frame,
-            image=self.ui_images["shuffle"],
-            bg=BG_COLOR,
-            activebackground=BG_COLOR,
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            command=self.deal_next_three,
-        )
-        self.shuffle_btn.grid(row=0, column=0, padx=18)
-
-        self.pause_btn = tk.Button(
-            btn_frame,
-            image=self.ui_images["pause"],
-            bg=BG_COLOR,
-            activebackground=BG_COLOR,
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            command=self.toggle_pause,
-        )
-        self.pause_btn.grid(row=0, column=1, padx=18)
-
-        self.reset_btn = tk.Button(
-            btn_frame,
-            image=self.ui_images["reset"],
-            bg=BG_COLOR,
-            activebackground=BG_COLOR,
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            command=self.confirm_reset,
-        )
-        self.reset_btn.grid(row=0, column=2, padx=18)
-
-        # --- RIGHT SIDEBAR: 'CARTAS' BOARD WRAPPED TO CARD HEIGHT ---
-        tk.Label(
-            right_frame,
-            text="Cartas",
-            font=TRACKER_TITLE_FONT,
-            bg=BG_COLOR,
-            fg="#111111",
-        ).pack(pady=(0, 3))
-
-        # Lock the box height to CARD_H so it matches a single card's height
-        board_box = tk.Frame(
-            right_frame,
-            bg=BG_COLOR,
-            bd=2,
-            relief="solid",
-            padx=10,
-            pady=6,
-            height=CARD_H,
-        )
-        board_box.pack(fill="x", expand=False)
-        board_box.pack_propagate(False)
-
-        # Wrap all 54 cards across 3 columns (18 rows each) inside the CARD_H box
-        rows_per_col = 18
-        self.tracker_labels = {}
-        for num in range(1, 55):
-            idx = num - 1
-            col = idx // rows_per_col
-            row = idx % rows_per_col
-            lbl = tk.Label(
-                board_box,
-                text=f"{num}.",
-                font=TRACKER_ITEM_FONT,
-                bg=BG_COLOR,
-                fg="#111111",
-                anchor="w",
-                width=16,
-                pady=0,
+        btns = tk.Frame(self.main, bg=BG_COLOR)
+        btns.grid(row=3, column=0)
+        self.buttons = []
+        for i, command in enumerate((self.deal_next_three, self.toggle_pause, self.confirm_reset)):
+            btn = tk.Button(
+                btns, bg=BG_COLOR, activebackground=BG_COLOR, bd=0,
+                highlightthickness=0, cursor="hand2", command=command,
             )
-            lbl.grid(row=row, column=col, sticky="w", padx=(0, 8), pady=1)
-            self.tracker_labels[num] = lbl
+            btn.grid(row=0, column=i)
+            self.buttons.append(btn)
+        self.shuffle_btn, self.pause_btn, self.reset_btn = self.buttons
 
-    def start_new_game(self, auto_deal=True):
+        # Card list sits beside the three cards, at the same height
+        self.list_title = tk.Label(self.main, text="Cartas", bg=BG_COLOR, fg="#111111")
+        self.list_title.grid(row=0, column=1, sticky="s")
+        self.board = tk.Canvas(
+            self.main, bg=BG_COLOR, highlightthickness=2, highlightbackground="#000000"
+        )
+        self.board.grid(row=1, column=1, sticky="n")
+
+    def apply_scale(self, win_w, win_h):
+        base_card_w = CARD_BASE_H * self.card_ratio
+        design_w = 3 * (base_card_w + GAP) + LIST_W + 3 * GAP
+        design_h = BANNER_BOX[1] + CARD_BASE_H + 70 + 30 + BIG_BTN_BOX[1] + 40
+        scale = max(0.3, min(win_w / design_w, win_h / design_h))
+        if self.scale is not None and abs(scale - self.scale) < 0.01:
+            return
+
+        self.scale = scale
+        self.card_h = self.px(CARD_BASE_H)
+        self.card_w = max(8, int(self.card_h * self.card_ratio))
+        self.pil_cache, self.photo_cache = {}, {}
+        self.ui_images = {
+            "banner": self.ui_photo("banner", BANNER_BOX),
+            "shuffle": self.ui_photo("shuffle", BIG_BTN_BOX),
+            "reset": self.ui_photo("reset", BIG_BTN_BOX),
+            "pause": self.ui_photo("pause", SMALL_BTN_BOX),
+            "play": self.ui_photo("play", SMALL_BTN_BOX),
+        }
+
+        self.banner_lbl.config(image=self.ui_images["banner"])
+        self.shuffle_btn.config(image=self.ui_images["shuffle"])
+        self.reset_btn.config(image=self.ui_images["reset"])
+        self.pause_btn.config(image=self.ui_images["play" if self.is_paused else "pause"])
+        for btn in self.buttons:
+            btn.grid_configure(padx=self.px(16))
+
+        for i in range(3):
+            self.card_cols[i].grid_configure(padx=self.px(GAP / 2))
+            self.card_labels[i].config(font=self.font(24, "bold"), wraplength=self.card_w)
+            shown = self.revealed_flags[i] and i < len(self.current_trio)
+            num = int(self.current_trio[i].split(" ", 1)[0]) if shown else 0
+            self.card_slots[i].config(image=self.card_photo(num))
+
+        self.status_label.config(font=self.font(18, "italic"))
+        self.list_title.config(font=self.font(30, "bold"))
+        self.board.grid_configure(padx=(self.px(GAP), 0))
+        self.draw_board()
+
+    def draw_board(self):
+        """54 cards in 3 columns of 18 rows."""
+        self.board.delete("all")
+        width, height = self.px(LIST_W), self.card_h
+        self.board.config(width=width, height=height)
+        for num in range(1, 55):
+            col, row = divmod(num - 1, 18)
+            name = self.called.get(num)
+            self.board.create_text(
+                self.px(10) + col * width / 3,
+                (row + 0.5) * height / 18 + 2,
+                anchor="w",
+                text=f"{num}. {name or ''}",
+                font=self.font(14, "bold" if name else "normal"),
+                fill="#8B0000" if name else "#111111",
+            )
+
+    # ---------- game ----------
+    def cancel_timer(self):
         if self.after_id:
             self.root.after_cancel(self.after_id)
             self.after_id = None
 
+    def clear_cards(self):
+        for i in range(3):
+            self.card_slots[i].config(image=self.card_photo(0))
+            self.card_labels[i].config(text="")
+
+    def start_new_game(self):
+        self.cancel_timer()
+        self.game_id += 1  # stops flips left over from the previous game
         self.deck = random.sample(self.cartas, len(self.cartas))
         self.current_trio = []
-        self.revealed_flags = [False, False, False]
-        self.animating_slots = [False, False, False]
-        self._anim_frames.clear()
-        self.reveal_index = 0
+        self.called = {}
+        self.revealed_flags = [False] * 3
+        self.animating_slots = [False] * 3
         self.is_paused = False
         self.is_dealing = False
         self.pause_btn.config(image=self.ui_images["pause"])
-
-        for i in range(3):
-            self.card_slots[i].config(image=self.card_back_img)
-            self.card_labels[i].config(text="")
-
-        for num, lbl in self.tracker_labels.items():
-            lbl.config(text=f"{num}.", font=TRACKER_ITEM_FONT, fg="#111111")
-
-        self.status_label.config(text=f"Deck shuffled! {len(self.deck)} cards remaining.")
-        if auto_deal:
-            self.deal_next_three()
+        self.clear_cards()
+        self.draw_board()
+        self.deal_next_three()
 
     def deal_next_three(self):
         if self.is_paused or self.is_dealing:
             return
-
         if not self.deck:
             self.status_label.config(text="¡Lotería! All 54 cards have been called.")
             return
 
-        if self.after_id:
-            self.root.after_cancel(self.after_id)
-            self.after_id = None
-
+        self.cancel_timer()
         self.is_dealing = True
-        self.revealed_flags = [False, False, False]
-        self.animating_slots = [False, False, False]
-        self._anim_frames.clear()
-
-        for i in range(3):
-            self.card_slots[i].config(image=self.card_back_img)
-            self.card_labels[i].config(text="")
-
-        count = min(3, len(self.deck))
-        self.current_trio = [self.deck.pop(0) for _ in range(count)]
+        self.revealed_flags = [False] * 3
+        self.animating_slots = [False] * 3
+        self.clear_cards()
+        self.current_trio = [self.deck.pop(0) for _ in range(min(3, len(self.deck)))]
         self.reveal_index = 0
+        self.status_label.config(text="Click a card to flip it, or wait for auto-reveal.")
         self.schedule_next_auto_reveal()
 
     def schedule_next_auto_reveal(self):
+        self.cancel_timer()
         if self.is_paused:
             return
-
         while self.reveal_index < len(self.current_trio) and self.revealed_flags[self.reveal_index]:
             self.reveal_index += 1
-
         if self.reveal_index < len(self.current_trio):
             self.after_id = self.root.after(
-                REVEAL_DELAY_MS, lambda: self.reveal_card_slot(self.reveal_index, from_timer=True)
+                REVEAL_DELAY_MS, lambda: self.reveal_card_slot(self.reveal_index)
             )
         else:
             self.finish_trio_if_ready()
 
     def on_card_click(self, slot_idx):
-        """Reveals a face-down card immediately when clicked."""
-        if self.is_paused:
+        if self.is_paused or slot_idx >= len(self.current_trio):
             return
-        if slot_idx >= len(self.current_trio):
-            return
-        if self.revealed_flags[slot_idx] or self.animating_slots[slot_idx]:
-            return
+        self.reveal_card_slot(slot_idx)
 
-        self.reveal_card_slot(slot_idx, from_timer=False)
-
-    def reveal_card_slot(self, slot_idx, from_timer=False):
+    def reveal_card_slot(self, slot_idx):
         if slot_idx >= len(self.current_trio) or self.revealed_flags[slot_idx]:
             return
-
         self.revealed_flags[slot_idx] = True
         self.animating_slots[slot_idx] = True
 
-        carta_str = self.current_trio[slot_idx]
-        num_str, name = carta_str.split(" ", 1)
-        card_num = int(num_str)
-        target_pil = self.card_pils[card_num]
+        carta = self.current_trio[slot_idx]
+        num_str, name = carta.split(" ", 1)
+        self.called[int(num_str)] = name
+        self.draw_board()
 
-        self.tracker_labels[card_num].config(
-            text=f"{card_num}. {name}",
-            font=TRACKER_ITEM_ACTIVE_FONT,
-            fg="#8B0000",
-        )
+        self._animate_flip(slot_idx, carta, int(num_str), 0, self.game_id)
+        self.schedule_next_auto_reveal()
 
-        self._animate_flip(slot_idx, carta_str, target_pil, step=0)
-
-        if from_timer:
-            self.reveal_index = max(self.reveal_index + 1, slot_idx + 1)
-            self.schedule_next_auto_reveal()
-        else:
-            self.finish_trio_if_ready()
-
-    def _animate_flip(self, slot_idx, carta_str, target_pil, step):
-        """Simulates a horizontal card flip by squeezing width then expanding card face."""
-        total_steps = FLIP_STEPS * 2
-        if step <= total_steps:
-            if step < FLIP_STEPS:
-                ratio = max(0.06, 1.0 - (step / FLIP_STEPS))
-                source_pil = self.card_back_pil
-            elif step == FLIP_STEPS:
-                self.card_labels[slot_idx].config(text=carta_str)
-                ratio = 0.06
-                source_pil = target_pil
-            else:
-                ratio = min(1.0, (step - FLIP_STEPS) / FLIP_STEPS)
-                source_pil = target_pil
-
-            new_w = max(8, int(CARD_W * ratio))
-            scaled = source_pil.resize((new_w, CARD_H), Image.Resampling.LANCZOS)
-
-            canvas = Image.new("RGB", (CARD_W, CARD_H), BG_COLOR)
-            offset_x = (CARD_W - new_w) // 2
-            canvas.paste(scaled, (offset_x, 0))
-
-            tk_frame = ImageTk.PhotoImage(canvas)
-            self._anim_frames[slot_idx] = tk_frame
-            self.card_slots[slot_idx].config(image=tk_frame)
-
+    def _animate_flip(self, slot_idx, carta, num, step, game_id):
+        if game_id != self.game_id:
+            return
+        if step <= FLIP_STEPS * 2:
+            ratio = max(0.06, abs(FLIP_STEPS - step) / FLIP_STEPS)
+            source = self.card_pil(0 if step < FLIP_STEPS else num)
+            new_w = max(1, int(self.card_w * ratio))
+            frame = Image.new("RGB", source.size, BG_COLOR)
+            frame.paste(
+                source.resize((new_w, self.card_h), Image.Resampling.LANCZOS),
+                ((self.card_w - new_w) // 2, 0),
+            )
+            self._anim_frames[slot_idx] = ImageTk.PhotoImage(frame)
+            self.card_slots[slot_idx].config(image=self._anim_frames[slot_idx])
             self.root.after(
                 FLIP_FRAME_MS,
-                lambda: self._animate_flip(slot_idx, carta_str, target_pil, step + 1),
+                lambda: self._animate_flip(slot_idx, carta, num, step + 1, game_id),
             )
         else:
-            self._anim_frames.pop(slot_idx, None)
-            self.card_slots[slot_idx].config(image=self.card_images[int(carta_str.split(" ", 1)[0])])
-            self.card_labels[slot_idx].config(text=carta_str)
+            self.card_slots[slot_idx].config(image=self.card_photo(num))
+            self.card_labels[slot_idx].config(text=carta)
             self.animating_slots[slot_idx] = False
             self.finish_trio_if_ready()
 
     def finish_trio_if_ready(self):
-        if self.current_trio and all(self.revealed_flags) and not any(self.animating_slots):
-            if self.after_id:
-                self.root.after_cancel(self.after_id)
-                self.after_id = None
+        count = len(self.current_trio)
+        if count and all(self.revealed_flags[:count]) and not any(self.animating_slots):
+            self.cancel_timer()
             self.is_dealing = False
             if self.deck:
-                self.status_label.config(
-                    text=f"Cards remaining: {len(self.deck)} — Click SHUFFLE for the next 3."
-                )
+                text = f"Cards remaining: {len(self.deck)} — Click SHUFFLE for the next 3."
             else:
-                self.status_label.config(text="¡Lotería! All 54 cards have been called.")
+                text = "¡Lotería! All 54 cards have been called."
+            self.status_label.config(text=text)
 
     def toggle_pause(self):
         self.is_paused = not self.is_paused
-
         if self.is_paused:
+            self.cancel_timer()
             self.pause_btn.config(image=self.ui_images["play"])
             self.status_label.config(text="PAUSED (¡Buenas!) — Press Play to resume.")
-            if self.after_id:
-                self.root.after_cancel(self.after_id)
-                self.after_id = None
         else:
             self.pause_btn.config(image=self.ui_images["pause"])
-            if self.current_trio and not all(self.revealed_flags):
-                self.is_dealing = True
-                self.status_label.config(text="Resumed — click a card or wait for auto-reveal.")
-                self.schedule_next_auto_reveal()
-            else:
-                self.is_dealing = False
-                if self.deck:
-                    self.status_label.config(text=f"Resumed — {len(self.deck)} cards remaining.")
-                else:
-                    self.status_label.config(text="¡Lotería! All 54 cards have been called.")
+            self.status_label.config(text=f"Resumed — {len(self.deck)} cards remaining.")
+            self.schedule_next_auto_reveal()
 
     def confirm_reset(self):
         was_paused = self.is_paused
         if not was_paused:
             self.toggle_pause()
-
-        answer = messagebox.askyesno(
-            "Reset Game",
-            "Are you sure you want to reset the game?",
-            icon="warning",
-        )
-        if answer:
-            self.start_new_game(auto_deal=True)
+        if messagebox.askyesno("Reset Game", "Are you sure you want to reset the game?", icon="warning"):
+            self.start_new_game()
         elif not was_paused:
             self.toggle_pause()
 
 
 if __name__ == "__main__":
+    # Stops Windows display scaling from blowing up or blurring the window
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
     root = tk.Tk()
     app = LoteriaApp(root)
     root.mainloop()
