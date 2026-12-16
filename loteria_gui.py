@@ -21,7 +21,7 @@ BG_COLOR = "#FDE98D"
 CARD_W, CARD_H = 500, 650
 CORNER_RADIUS = 10
 
-# Fonts sized for readability while fitting 27 rows per column without scrolling
+# Fonts sized for readability while fitting inside a card-height Cartas box
 CARD_LABEL_FONT = ("Arial", 22, "bold")
 STATUS_FONT = ("Arial", 16, "italic")
 TRACKER_TITLE_FONT = ("Arial", 24, "bold")
@@ -271,7 +271,7 @@ class LoteriaApp:
         )
         self.reset_btn.grid(row=0, column=2, padx=18)
 
-        # --- RIGHT SIDEBAR: 'CARTAS' BOARD (1-27 & 28-54) ---
+        # --- RIGHT SIDEBAR: 'CARTAS' BOARD WRAPPED TO CARD HEIGHT ---
         tk.Label(
             right_frame,
             text="Cartas",
@@ -280,13 +280,26 @@ class LoteriaApp:
             fg="#111111",
         ).pack(pady=(0, 3))
 
-        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=12, pady=4)
-        board_box.pack(fill="both", expand=True)
+        # Lock the box height to CARD_H so it matches a single card's height
+        board_box = tk.Frame(
+            right_frame,
+            bg=BG_COLOR,
+            bd=2,
+            relief="solid",
+            padx=10,
+            pady=6,
+            height=CARD_H,
+        )
+        board_box.pack(fill="x", expand=False)
+        board_box.pack_propagate(False)
 
+        # Wrap all 54 cards across 3 columns (18 rows each) inside the CARD_H box
+        rows_per_col = 18
         self.tracker_labels = {}
         for num in range(1, 55):
-            row = (num - 1) % 27
-            col = 0 if num <= 27 else 1
+            idx = num - 1
+            col = idx // rows_per_col
+            row = idx % rows_per_col
             lbl = tk.Label(
                 board_box,
                 text=f"{num}.",
@@ -294,10 +307,10 @@ class LoteriaApp:
                 bg=BG_COLOR,
                 fg="#111111",
                 anchor="w",
-                width=18,
+                width=16,
                 pady=0,
             )
-            lbl.grid(row=row, column=col, sticky="w", padx=(0, 10), pady=0)
+            lbl.grid(row=row, column=col, sticky="w", padx=(0, 8), pady=1)
             self.tracker_labels[num] = lbl
 
     def start_new_game(self, auto_deal=True):
