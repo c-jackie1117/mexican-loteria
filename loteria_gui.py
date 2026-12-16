@@ -21,12 +21,12 @@ BG_COLOR = "#FDE98D"
 CARD_W, CARD_H = 500, 650
 CORNER_RADIUS = 10
 
-# Larger fonts for better readability across cards, status, and Cartas board
-CARD_LABEL_FONT = ("Arial", 28, "bold")
-STATUS_FONT = ("Arial", 19, "italic")
-TRACKER_TITLE_FONT = ("Arial", 36, "bold")
-TRACKER_ITEM_FONT = ("Arial", 22)
-TRACKER_ITEM_ACTIVE_FONT = ("Arial", 22, "bold")
+# Balanced middle-ground fonts for readability without feeling oversized
+CARD_LABEL_FONT = ("Arial", 22, "bold")
+STATUS_FONT = ("Arial", 16, "italic")
+TRACKER_TITLE_FONT = ("Arial", 30, "bold")
+TRACKER_ITEM_FONT = ("Arial", 17)
+TRACKER_ITEM_ACTIVE_FONT = ("Arial", 17, "bold")
 
 
 def make_rounded_card(pil_img, width, height, radius, bg_hex=BG_COLOR):
@@ -282,7 +282,7 @@ class LoteriaApp:
             fg="#111111",
         ).pack(pady=(0, 6))
 
-        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=16, pady=10)
+        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=14, pady=8)
         board_box.pack(fill="both", expand=True)
 
         self.tracker_labels = {}
@@ -296,10 +296,10 @@ class LoteriaApp:
                 bg=BG_COLOR,
                 fg="#111111",
                 anchor="w",
-                width=20,
+                width=18,
                 pady=1,
             )
-            lbl.grid(row=row, column=col, sticky="w", padx=(0, 14), pady=1)
+            lbl.grid(row=row, column=col, sticky="w", padx=(0, 12), pady=1)
             self.tracker_labels[num] = lbl
 
     def start_new_game(self, auto_deal=True):
