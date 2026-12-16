@@ -21,12 +21,12 @@ BG_COLOR = "#FDE98D"
 CARD_W, CARD_H = 500, 650
 CORNER_RADIUS = 10
 
-# Balanced middle-ground fonts for readability without feeling oversized
+# Fonts sized for readability while fitting 27 rows per column without scrolling
 CARD_LABEL_FONT = ("Arial", 22, "bold")
 STATUS_FONT = ("Arial", 16, "italic")
-TRACKER_TITLE_FONT = ("Arial", 30, "bold")
-TRACKER_ITEM_FONT = ("Arial", 17)
-TRACKER_ITEM_ACTIVE_FONT = ("Arial", 17, "bold")
+TRACKER_TITLE_FONT = ("Arial", 26, "bold")
+TRACKER_ITEM_FONT = ("Arial", 14)
+TRACKER_ITEM_ACTIVE_FONT = ("Arial", 14, "bold")
 
 
 def make_rounded_card(pil_img, width, height, radius, bg_hex=BG_COLOR):
@@ -52,8 +52,8 @@ class LoteriaApp:
 
         screen_w = max(640, self.root.winfo_screenwidth())
         screen_h = max(480, self.root.winfo_screenheight())
-        win_w = int(screen_w * 0.9)
-        win_h = int(screen_h * 0.88)
+        win_w = int(screen_w * 0.92)
+        win_h = int(screen_h * 0.90)
         self.root.geometry(f"{win_w}x{win_h}")
 
         # Allow toggling fullscreen with F11 and exiting fullscreen with Escape
@@ -142,7 +142,7 @@ class LoteriaApp:
         }
 
     def build_ui(self):
-        # Scrollable outer canvas so small windows still allow reaching all content
+        # Scrollable outer canvas fallback for small windows
         outer_canvas = tk.Canvas(self.root, bg=BG_COLOR, highlightthickness=0, bd=0)
         v_scroll = tk.Scrollbar(self.root, orient="vertical", command=outer_canvas.yview)
         h_scroll = tk.Scrollbar(self.root, orient="horizontal", command=outer_canvas.xview)
@@ -159,7 +159,6 @@ class LoteriaApp:
             outer_canvas.configure(scrollregion=outer_canvas.bbox("all"))
 
         def _on_canvas_configure(event):
-            # Center content horizontally when window is wider than main_frame
             req_w = main_frame.winfo_reqwidth()
             req_h = main_frame.winfo_reqheight()
             new_w = max(event.width, req_w)
@@ -169,17 +168,16 @@ class LoteriaApp:
         main_frame.bind("<Configure>", _on_frame_configure)
         outer_canvas.bind("<Configure>", _on_canvas_configure)
 
-        # Mousewheel / touch scrolling support
         outer_canvas.bind_all(
             "<MouseWheel>",
             lambda e: outer_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
         )
 
         left_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        left_frame.pack(side="left", fill="both", expand=True, padx=(20, 10), pady=12)
+        left_frame.pack(side="left", fill="both", expand=True, padx=(20, 10), pady=8)
 
         right_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        right_frame.pack(side="right", fill="y", expand=False, padx=(10, 20), pady=12)
+        right_frame.pack(side="right", fill="y", expand=False, padx=(10, 18), pady=6)
 
         # --- TITLE BANNER ---
         banner_lbl = tk.Label(
@@ -188,11 +186,11 @@ class LoteriaApp:
             bg=BG_COLOR,
             bd=0,
         )
-        banner_lbl.pack(pady=(0, 8))
+        banner_lbl.pack(pady=(0, 6))
 
         # --- 3-CARD CENTER DISPLAY (CLICK TO REVEAL) ---
         cards_frame = tk.Frame(left_frame, bg=BG_COLOR)
-        cards_frame.pack(pady=4)
+        cards_frame.pack(pady=2)
 
         self.card_slots = []
         self.card_labels = []
@@ -219,7 +217,7 @@ class LoteriaApp:
                 fg="#111111",
                 height=2,
             )
-            txt_lbl.pack(pady=(6, 0))
+            txt_lbl.pack(pady=(4, 0))
 
             self.card_slots.append(img_lbl)
             self.card_labels.append(txt_lbl)
@@ -231,11 +229,11 @@ class LoteriaApp:
             bg=BG_COLOR,
             fg="#333333",
         )
-        self.status_label.pack(pady=(4, 8))
+        self.status_label.pack(pady=(2, 6))
 
         # --- IMAGE BUTTONS ---
         btn_frame = tk.Frame(left_frame, bg=BG_COLOR)
-        btn_frame.pack(pady=4)
+        btn_frame.pack(pady=2)
 
         self.shuffle_btn = tk.Button(
             btn_frame,
@@ -280,9 +278,9 @@ class LoteriaApp:
             font=TRACKER_TITLE_FONT,
             bg=BG_COLOR,
             fg="#111111",
-        ).pack(pady=(0, 6))
+        ).pack(pady=(0, 3))
 
-        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=14, pady=8)
+        board_box = tk.Frame(right_frame, bg=BG_COLOR, bd=2, relief="solid", padx=12, pady=4)
         board_box.pack(fill="both", expand=True)
 
         self.tracker_labels = {}
@@ -297,9 +295,9 @@ class LoteriaApp:
                 fg="#111111",
                 anchor="w",
                 width=18,
-                pady=1,
+                pady=0,
             )
-            lbl.grid(row=row, column=col, sticky="w", padx=(0, 12), pady=1)
+            lbl.grid(row=row, column=col, sticky="w", padx=(0, 10), pady=0)
             self.tracker_labels[num] = lbl
 
     def start_new_game(self, auto_deal=True):
