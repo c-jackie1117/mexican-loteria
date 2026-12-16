@@ -24,9 +24,9 @@ CORNER_RADIUS = 10
 # Fonts sized for readability while fitting 27 rows per column without scrolling
 CARD_LABEL_FONT = ("Arial", 22, "bold")
 STATUS_FONT = ("Arial", 16, "italic")
-TRACKER_TITLE_FONT = ("Arial", 26, "bold")
-TRACKER_ITEM_FONT = ("Arial", 14)
-TRACKER_ITEM_ACTIVE_FONT = ("Arial", 14, "bold")
+TRACKER_TITLE_FONT = ("Arial", 24, "bold")
+TRACKER_ITEM_FONT = ("Arial", 12)
+TRACKER_ITEM_ACTIVE_FONT = ("Arial", 12, "bold")
 
 
 def make_rounded_card(pil_img, width, height, radius, bg_hex=BG_COLOR):
